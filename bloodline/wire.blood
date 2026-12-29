@@ -1,0 +1,288 @@
+/// The Erlang external term format, as `enif_term_to_binary` writes it and
+/// `enif_binary_to_term` reads it. Only the tags Bloodline's types use are supported.
+namespace bloodline
+
+const VERSION: u8 = 131
+const NEW_FLOAT: u8 = 70
+const SMALL_INTEGER: u8 = 97
+const INTEGER: u8 = 98
+const ATOM: u8 = 100
+const SMALL_TUPLE: u8 = 104
+const LARGE_TUPLE: u8 = 105
+const NIL: u8 = 106
+const STRING: u8 = 107
+const LIST: u8 = 108
+const BINARY: u8 = 109
+const SMALL_BIG: u8 = 110
+const SMALL_ATOM: u8 = 115
+const MAP: u8 = 116
+const ATOM_UTF8: u8 = 118
+const SMALL_ATOM_UTF8: u8 = 119
+
+/// Deepest nesting a decoded term may have, so a hostile term cannot exhaust the native stack.
+pub const MAX_DEPTH: u64 = 512
+
+/// A term that is not the shape a Blood type needs. `at` is the byte offset in the encoded term.
+@derive(Eq, Show)
+pub struct Mismatch { at: u64, expected: str }
+
+/// The position in an encoded term.
+@derive(Copy)
+pub struct Reader {
+    at: u64
+    priv depth: u64
+    /// Inside a `STRING` list, whose items are bare bytes without a tag.
+    priv bare: bool
+}
+
+/// An integer as sign and magnitude, which holds every `i64` and `u64`.
+@derive(Copy)
+priv struct Int { negative: bool, size: u64 }
+
+/// Starts after the version byte.
+pub fn Reader.open(bytes: [u8]) -> Reader fails { Mismatch } {
+    if bytes.len() == 0 || bytes[0] != VERSION { fail Mismatch { at: 0, expected: "an external term" } }
+    Reader { at: 1, depth: 0, bare: false }
+}
+
+pub fn Reader.enter(mut r: Reader) -> () fails { Mismatch } {
+    if r.depth >= MAX_DEPTH { fail Mismatch { at: r.at, expected: "at most 512 levels of nesting" } }
+    r.depth += 1
+}
+
+pub fn Reader.leave(mut r: Reader) { r.depth -= 1 }
+
+priv fn wrong(at: u64, expected: str) -> Mismatch { Mismatch { at, expected: expected.clone() } }
+
+/// `n` bytes at the reader, which moves past them.
+priv fn chunk(bytes: [u8], mut r: Reader, n: u64) -> [u8] from { bytes } fails { Mismatch } {
+    if n > bytes.len() - r.at { fail wrong(bytes.len(), "more bytes") }
+    let start = r.at
+    r.at = start + n
+    bytes[start..start + n]
+}
+
+priv fn big_endian(bytes: [u8], mut r: Reader, n: u64) -> u64 fails { Mismatch } {
+    let value: u64 = 0
+    for b in chunk(bytes, mut r, n)? { value = (value << 8) | b.to_u64() }
+    value
+}
+
+/// The next tag. A bare byte reads as a small integer, so only an integer type accepts it.
+priv fn tag(bytes: [u8], mut r: Reader) -> u8 fails { Mismatch } {
+    if r.bare { SMALL_INTEGER } else { big_endian(bytes, mut r, 1)?.to_u8() }
+}
+
+priv fn take_int(bytes: [u8], mut r: Reader, expected: str) -> Int fails { Mismatch } {
+    let start = r.at
+    match tag(bytes, mut r)? {
+        SMALL_INTEGER => Int { negative: false, size: big_endian(bytes, mut r, 1)? }
+        INTEGER => {
+            let raw = big_endian(bytes, mut r, 4)?
+            if raw >= 0x8000_0000 { Int { negative: true, size: 0x1_0000_0000 - raw } } else { Int { negative: false, size: raw } }
+        }
+        SMALL_BIG => {
+            let n = big_endian(bytes, mut r, 1)?
+            let sign = big_endian(bytes, mut r, 1)?
+            if n > 8 { fail wrong(start, expected) }
+            let digits = chunk(bytes, mut r, n)?
+            let size: u64 = 0
+            for i in 0..n { size = size | (digits[i].to_u64() << (8 * i)) }
+            Int { negative: sign != 0, size }
+        }
+        _ => fail wrong(start, expected)
+    }
+}
+
+/// An integer in `min..=max`.
+pub fn take_i64(bytes: [u8], mut r: Reader, min: i64, max: i64, expected: str) -> i64 fails { Mismatch } {
+    let start = r.at
+    let n = take_int(bytes, mut r, expected)?
+    let limit: u64 = 0x8000_0000_0000_0000
+    if n.size > limit || (n.size == limit && !n.negative) { fail wrong(start, expected) }
+    let value: i64 = if n.size == limit { std.i64.MIN } else if n.negative { 0 - n.size.to_i64() } else { n.size.to_i64() }
+    if value < min || value > max { fail wrong(start, expected) }
+    value
+}
+
+/// An integer in `0..=max`.
+pub fn take_u64(bytes: [u8], mut r: Reader, max: u64, expected: str) -> u64 fails { Mismatch } {
+    let start = r.at
+    let n = take_int(bytes, mut r, expected)?
+    if (n.negative && n.size > 0) || n.size > max { fail wrong(start, expected) }
+    n.size
+}
+
+pub fn take_f64(bytes: [u8], mut r: Reader) -> f64 fails { Mismatch } {
+    let start = r.at
+    if tag(bytes, mut r)? != NEW_FLOAT { fail wrong(start, "Float") }
+    std.f64.from_bits(big_endian(bytes, mut r, 8)?)
+}
+
+/// The bytes of a binary, borrowed from the encoded term.
+pub fn take_binary(bytes: [u8], mut r: Reader, expected: str) -> [u8] from { bytes } fails { Mismatch } {
+    let start = r.at
+    if tag(bytes, mut r)? != BINARY { fail wrong(start, expected) }
+    let n = big_endian(bytes, mut r, 4)?
+    chunk(bytes, mut r, n)?
+}
+
+priv fn atom_after(bytes: [u8], mut r: Reader, kind: u8, start: u64, expected: str) -> [u8] from { bytes } fails { Mismatch } {
+    let n = match kind {
+        SMALL_ATOM_UTF8 | SMALL_ATOM => big_endian(bytes, mut r, 1)?
+        ATOM_UTF8 | ATOM => big_endian(bytes, mut r, 2)?
+        _ => fail wrong(start, expected)
+    }
+    chunk(bytes, mut r, n)?
+}
+
+/// The name of an atom, borrowed from the encoded term.
+pub fn take_atom(bytes: [u8], mut r: Reader, expected: str) -> [u8] from { bytes } fails { Mismatch } {
+    let start = r.at
+    let kind = tag(bytes, mut r)?
+    atom_after(bytes, mut r, kind, start, expected)?
+}
+
+/// The size of a tuple, whose items follow.
+pub fn take_tuple(bytes: [u8], mut r: Reader, expected: str) -> u64 fails { Mismatch } {
+    let start = r.at
+    match tag(bytes, mut r)? {
+        SMALL_TUPLE => big_endian(bytes, mut r, 1)?
+        LARGE_TUPLE => big_endian(bytes, mut r, 4)?
+        _ => fail wrong(start, expected)
+    }
+}
+
+/// A Gleam constructor: a bare atom without fields, else a tuple that starts with the atom.
+pub struct Head { name: str, fields: u64, at: u64 }
+
+pub fn take_head(bytes: [u8], mut r: Reader, expected: str) -> Head fails { Mismatch } {
+    let start = r.at
+    let kind = tag(bytes, mut r)?
+    let fields: u64 = 0
+    let name = if kind == SMALL_TUPLE || kind == LARGE_TUPLE {
+        let size = big_endian(bytes, mut r, if kind == SMALL_TUPLE { 1 } else { 4 })?
+        if size < 2 { fail wrong(start, expected) }
+        fields = size - 1
+        take_atom(bytes, mut r, expected)?
+    } else {
+        atom_after(bytes, mut r, kind, start, expected)?
+    }
+    Head { name: std.text.from_utf8_slice(name) catch { _ => fail wrong(start, expected) }, fields, at: start }
+}
+
+/// Fails unless the constructor is `name` with `fields` fields.
+pub fn Head.is(h: Head, name: str, fields: u64) -> bool { h.fields == fields && h.name == name }
+
+pub fn Head.wrong(h: Head, expected: str) -> Mismatch { wrong(h.at, expected) }
+
+/// How a list's items are written. `Bytes` items have no tag.
+@derive(Copy)
+pub struct ListHead { len: u64, bytes: bool }
+
+pub fn take_list(bytes: [u8], mut r: Reader) -> ListHead fails { Mismatch } {
+    let start = r.at
+    match tag(bytes, mut r)? {
+        NIL => ListHead { len: 0, bytes: true }
+        STRING => {
+            let len = big_endian(bytes, mut r, 2)?
+            r.bare = true
+            ListHead { len, bytes: true }
+        }
+        LIST => ListHead { len: big_endian(bytes, mut r, 4)?, bytes: false }
+        _ => fail wrong(start, "List")
+    }
+}
+
+/// After the last item: a proper list ends in the empty list.
+pub fn take_list_end(bytes: [u8], mut r: Reader, list: ListHead) -> () fails { Mismatch } {
+    r.bare = false
+    if !list.bytes {
+        let start = r.at
+        if tag(bytes, mut r)? != NIL { fail wrong(start, "a proper list") }
+    }
+}
+
+/// The number of pairs in a map, whose keys and values follow.
+pub fn take_map(bytes: [u8], mut r: Reader) -> u64 fails { Mismatch } {
+    let start = r.at
+    if tag(bytes, mut r)? != MAP { fail wrong(start, "Dict") }
+    big_endian(bytes, mut r, 4)?
+}
+
+pub fn put_u64(value: u64, mut out: std.bytes.Bytes) { put_int(Int { negative: false, size: value }, mut out) }
+
+pub fn put_i64(value: i64, mut out: std.bytes.Bytes) {
+    let n = if value == std.i64.MIN { Int { negative: true, size: 0x8000_0000_0000_0000 } }
+        else if value < 0 { Int { negative: true, size: (0 - value).to_u64() } }
+        else { Int { negative: false, size: value.to_u64() } }
+    put_int(n, mut out)
+}
+
+priv fn put_int(n: Int, mut out: std.bytes.Bytes) {
+    if !n.negative && n.size <= 255 {
+        out.push_byte(SMALL_INTEGER)
+        out.push_byte(n.size.to_u8())
+    } else if (!n.negative && n.size <= 0x7fff_ffff) || (n.negative && n.size <= 0x8000_0000) {
+        out.push_byte(INTEGER)
+        let raw = if n.negative { 0x1_0000_0000 - n.size } else { n.size }
+        out.push_u32_be(raw.to_u32())
+    } else {
+        let digits: u64 = 0
+        let rest = n.size
+        while rest > 0 { digits += 1; rest = rest >> 8 }
+        out.push_byte(SMALL_BIG)
+        out.push_byte(digits.to_u8())
+        out.push_byte(if n.negative { 1 } else { 0 })
+        for i in 0..digits { out.push_byte(((n.size >> (8 * i)) & 255).to_u8()) }
+    }
+}
+
+pub fn put_f64(value: f64, mut out: std.bytes.Bytes) {
+    out.push_byte(NEW_FLOAT)
+    out.push_u64_be(value.to_bits())
+}
+
+pub fn put_binary(value: [u8], mut out: std.bytes.Bytes) {
+    out.push_byte(BINARY)
+    out.push_u32_be(value.len().to_u32())
+    out.push_bytes(value)
+}
+
+/// `name` is at most 255 bytes: a Blood identifier or one of Gleam's own constructors.
+pub fn put_atom(name: str, mut out: std.bytes.Bytes) {
+    out.push_byte(SMALL_ATOM_UTF8)
+    out.push_byte(name.len().to_u8())
+    out.push_str(name)
+}
+
+pub fn put_tuple(size: u64, mut out: std.bytes.Bytes) {
+    if size <= 255 {
+        out.push_byte(SMALL_TUPLE)
+        out.push_byte(size.to_u8())
+    } else {
+        out.push_byte(LARGE_TUPLE)
+        out.push_u32_be(size.to_u32())
+    }
+}
+
+/// A Gleam constructor, whose fields follow.
+pub fn put_head(name: str, fields: u64, mut out: std.bytes.Bytes) {
+    if fields > 0 { put_tuple(fields + 1, mut out) }
+    put_atom(name, mut out)
+}
+
+/// A list's length, whose items follow. End it with `put_nil`.
+pub fn put_list(len: u64, mut out: std.bytes.Bytes) {
+    if len > 0 {
+        out.push_byte(LIST)
+        out.push_u32_be(len.to_u32())
+    }
+}
+
+pub fn put_nil(mut out: std.bytes.Bytes) { out.push_byte(NIL) }
+
+pub fn put_map(len: u64, mut out: std.bytes.Bytes) {
+    out.push_byte(MAP)
+    out.push_u32_be(len.to_u32())
+}

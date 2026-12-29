@@ -1,0 +1,250 @@
+/// The derivers behind `@derive(bloodline.Term)` and `@derive(bloodline.Nif)`.
+namespace bloodline
+
+/// The atom Gleam writes for a constructor: `HttpError` is `http_error`.
+pub fn atom_name(constructor: str) -> str {
+    let out = ""
+    let boundary = true
+    for c in constructor.chars() {
+        let code: u32 = c
+        if code == '_' { boundary = true; continue }
+        let upper = code >= 'A' && code <= 'Z'
+        if (upper || boundary) && out.len() > 0 { out.push("_") }
+        boundary = false
+        let lower = if upper { code + 32 } else { code }
+        out.push_scalar(lower)
+    }
+    out
+}
+
+priv fn refused(field: str, reason: str) -> std.meta.Refused {
+    std.meta.Refused { field: field.clone(), reason: reason.clone() }
+}
+
+/// The type a field's `Term` impl belongs to: a refined field crosses as its base.
+priv fn wire_type(f: std.meta.Field) -> std.meta.Ty {
+    match f.refined { .Some(r) => r.base, .None => f.ty }
+}
+
+priv fn put_fields(mut b: std.meta.Builder, term: std.meta.Def, tag: str, fields: Vec<std.meta.Field>, values: Vec<std.meta.Expr>) -> std.meta.Expr {
+    let out = std.meta.param(mut b, 1)
+    let count = fields.len()
+    let stmts: Vec<std.meta.Expr> = [quote { bloodline.put_head($tag, $count, mut $out) }]
+    for i in 0..fields.len() {
+        let value = values[i]
+        let ty = wire_type(fields[i])
+        stmts.push(quote { $term.put::<$(ty)>($value, mut $out) })
+    }
+    quote { ..$stmts; }
+}
+
+/// Reads each field, then builds the struct or variant.
+priv fn take_fields(mut b: std.meta.Builder, s: std.meta.Schema, fields: Vec<std.meta.Field>, variant: Option<str>) -> std.meta.Expr fails { std.meta.Refused } {
+    let bytes = std.meta.param(mut b, 0)
+    let r = std.meta.param(mut b, 1)
+    let term = s.trait_def
+    let u64_ty = std.meta.u64_ty(mut b)
+    let steps: Vec<std.meta.Step> = []
+    let inits: Vec<std.meta.FieldInit> = []
+    for i in 0..fields.len() {
+        let f = fields[i].clone()
+        let read = quote { $term.take($bytes, mut $r)? }
+        let value = match f.refined {
+            .None => read
+            .Some(rule) => {
+                let .Named { def, .. } = std.meta.ty_node(s, f.ty) else { fail refused(f.name, "a refined field needs a named type") }
+                let at_name = "bl_at_$i"
+                let at = std.meta.local(mut b, at_name)
+                steps.push(.Let { name: at_name, ty: u64_ty, value: quote { $r.at } })
+                let what = std.meta.refined_what(rule)
+                std.meta.refine_guard(mut b, "bl_raw_$i", def, rule, read, quote { fail bloodline.Mismatch { at: $at, expected: $what } })
+            }
+        }
+        let local = "bl_field_$i"
+        inits.push(std.meta.FieldInit { name: f.name.clone(), value: std.meta.local(mut b, local) })
+        steps.push(.Let { name: local, ty: f.ty, value })
+    }
+    let target = s.target
+    let built = match variant {
+        .None => quote { $target { ..$inits } }
+        .Some(v) => if fields.len() == 0 { std.meta.enum_unit(mut b, target, v) }
+            else if std.meta.is_positional(fields) { std.meta.positional_variant(mut b, target, v, inits) }
+            else { quote { $target.$v { ..$inits } } }
+    }
+    std.meta.seq(mut b, steps, built)
+}
+
+priv fn declare_fields(mut b: std.meta.Builder, term: std.meta.Def, path: str, name: str, fields: Vec<std.meta.Field>, mut stmts: Vec<std.meta.Expr>) {
+    let types = std.meta.param(mut b, 0)
+    let text = std.meta.push_ty(mut b, .Str)
+    stmts.push(quote { bloodline.Types.variant(mut $types, $path, $name) })
+    let positional = std.meta.is_positional(fields)
+    for i in 0..fields.len() {
+        let ty = wire_type(fields[i])
+        let local = "bl_type_$i"
+        let spelled = std.meta.local(mut b, local)
+        let label = if positional { "" } else { fields[i].name.clone() }
+        let add = quote { bloodline.Types.field(mut $types, $path, $label, $spelled) }
+        stmts.push(std.meta.let_expr(mut b, local, text, quote { $term.gleam::<$(ty)>(mut $types) }, add))
+    }
+}
+
+priv fn plan_term(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    std.meta.check_target_non_generic(s, "bloodline.Term")?
+    std.meta.check_target_non_linear(s)?
+    let b = std.meta.builder(s)
+    let info = std.meta.def_info(s, s.target)
+    let name = info.name.clone()
+    let path = info.path.clone()
+    let term = s.trait_def
+    let value = std.meta.param(mut b, 0)
+    let bytes = std.meta.param(mut b, 0)
+    let r = std.meta.param(mut b, 1)
+    let head_ty = std.meta.push_ty(mut b, .Named { def: std.meta.declared_use(s, "bloodline.Head")?, args: [] })
+    let head = std.meta.local(mut b, "bl_head")
+    let declared: Vec<std.meta.Expr> = []
+    let wrong = quote { fail bloodline.Head.wrong($head, $name) }
+
+    let (put, choose) = match info.shape {
+        .Struct { fields, .. } => {
+            let values: Vec<std.meta.Expr> = [quote { $value.$(f.name) } for f in fields]
+            declare_fields(mut b, term, path, name, fields, mut declared)
+            let tag = atom_name(name)
+            let n = fields.len()
+            let built = take_fields(mut b, s, fields, .None)?
+            let is = quote { bloodline.Head.is($head, $tag, $n) }
+            (put_fields(mut b, term, tag, fields, values), std.meta.if_expr(mut b, is, built, wrong))
+        }
+        .Enum { variants, .. } => {
+            let arms: Vec<std.meta.MatchArm> = []
+            let choose = wrong
+            for v in variants {
+                let tag = atom_name(v.name)
+                let values: Vec<std.meta.Expr> = [std.meta.local(mut b, "l_".concat(f.name)) for f in v.fields]
+                let pat = std.meta.variant_bind_pat(mut b, s.target, v.name, "l_", v.fields)
+                let body = put_fields(mut b, term, tag, v.fields, values)
+                arms.push(std.meta.arm(mut b, pat, body))
+                declare_fields(mut b, term, path, v.name, v.fields, mut declared)
+                let n = v.fields.len()
+                let built = take_fields(mut b, s, v.fields, .Some(v.name.clone()))?
+                let is = quote { bloodline.Head.is($head, $tag, $n) }
+                choose = std.meta.if_expr(mut b, is, built, choose)
+            }
+            (quote { match $value { ..$arms } }, choose)
+        }
+        _ => fail refused("", "bloodline.Term goes on a struct or an enum")
+    }
+    let read_head = quote { bloodline.take_head($bytes, mut $r, $name)? }
+    let taken = std.meta.let_expr(mut b, "bl_head", head_ty, read_head, choose)
+    let take = quote { bloodline.Reader.enter(mut $r)?; defer bloodline.Reader.leave(mut $r); $taken }
+    let types = std.meta.param(mut b, 0)
+    let declare = quote { ..$declared; }
+    let gleam = quote { if bloodline.Types.open(mut $types, $name, $path) { $declare } else { () }; $name }
+    std.meta.emit(b, [
+        std.meta.ImplFn { name: "put", overflow: .Default, body: put },
+        std.meta.ImplFn { name: "take", overflow: .Default, body: take },
+        std.meta.ImplFn { name: "gleam", overflow: .Default, body: gleam },
+    ])
+}
+
+@budget(max_steps: 4000000)
+pub fn derive_term(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { plan_term(s)? } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } }
+}
+
+priv fn short_name(path: str) -> str from {} {
+    let dot = path.rfind(".") catch { NotFound => return path.clone() }
+    path[dot + 1..path.len()].clone()
+}
+
+priv fn is_byte_slice(s: std.meta.Schema, ty: std.meta.Ty) -> bool {
+    let .Slice { elem } = std.meta.ty_node(s, ty) else { return false }
+    std.meta.ty_node(s, elem) is .Scalar { kind: .U8 }
+}
+
+priv fn plan_nif(s: std.meta.Schema, dirty: bool) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let info = std.meta.def_info(s, s.target)
+    let .Fn { sig, doc } = info.shape else { fail refused("", "bloodline.Nif goes on a function without type parameters") }
+    if sig.needs.len() > 0 { fail refused("", "a NIF can't need a service: provide it inside the function") }
+    if sig.fails.len() > 1 { fail refused("", "a NIF fails with at most one error type: combine them in an enum") }
+    let b = std.meta.builder(s)
+    let term = std.meta.declared_use(s, "bloodline.Term")?
+    let args = std.meta.param(mut b, 0)
+    let call = std.meta.param(mut b, 1)
+    let text = std.meta.push_ty(mut b, .Str)
+    let name = std.meta.str_lit(mut b, short_name(sig.name))
+    let about = std.meta.str_lit(mut b, doc)
+
+    let described: Vec<std.meta.Expr> = []
+    described.push(quote { bloodline.Call.describe(mut $call, $name, $about, $dirty) })
+    let steps: Vec<std.meta.Step> = []
+    let passed: Vec<std.meta.CallArg> = []
+    for i in 0..sig.params.len() {
+        let p = sig.params[i].clone()
+        if p.convention is .Inout { fail refused(p.name, "a NIF can't take a `mut` parameter: Erlang terms don't change") }
+        if p.refined is .Some(_) { fail refused(p.name, "a refined parameter isn't supported yet: take its base type and check it, or put it in a struct") }
+        let local = "bl_arg_$i"
+        let spelled_name = "bl_type_$i"
+        let spelled = std.meta.local(mut b, spelled_name)
+        let slice = is_byte_slice(s, p.ty)
+        let ty = p.ty
+        let label = p.name.clone()
+        let gleam = if slice { quote { "BitArray" } } else { quote { $term.gleam::<$(ty)>(mut $call.types) } }
+        described.push(std.meta.let_expr(mut b, spelled_name, text, gleam, quote { bloodline.Call.param(mut $call, $label, $spelled) }))
+        steps.push(.Do { expr: quote { bloodline.Call.next_arg(mut $call) } })
+        let read = if slice { quote { bloodline.take_binary($args, mut $call.reader, "BitArray")? } } else { quote { $term.take($args, mut $call.reader)? } }
+        passed.push(std.meta.CallArg { convention: p.convention, value: std.meta.local(mut b, local) })
+        steps.push(.Let { name: local, ty, value: read })
+    }
+    let ret = sig.return_type
+    let result = std.meta.fn_call(mut b, s.target, passed)
+    let ret_name = std.meta.local(mut b, "bl_ret")
+    if sig.fails.len() == 1 {
+        let err = std.meta.push_ty(mut b, .Named { def: sig.fails[0], args: [] })
+        let err_name = std.meta.local(mut b, "bl_err")
+        let say = quote { bloodline.Call.returns_result(mut $call, $ret_name, $err_name) }
+        let with_err = std.meta.let_expr(mut b, "bl_err", text, quote { $term.gleam::<$(err)>(mut $call.types) }, say)
+        described.push(std.meta.let_expr(mut b, "bl_ret", text, quote { $term.gleam::<$(ret)>(mut $call.types) }, with_err))
+        steps.push(.Do { expr: quote {
+            try {
+                let value: $(ret) = $result?;
+                bloodline.put_head("ok", 1, mut $call.out);
+                $term.put::<$(ret)>(value, mut $call.out)
+            } catch {
+                problem => {
+                    bloodline.put_head("error", 1, mut $call.out);
+                    $term.put::<$(err)>(problem, mut $call.out)
+                }
+            }
+        } })
+    } else {
+        described.push(std.meta.let_expr(mut b, "bl_ret", text, quote { $term.gleam::<$(ret)>(mut $call.types) }, quote { bloodline.Call.returns(mut $call, $ret_name) }))
+        steps.push(.Do { expr: quote { $term.put::<$(ret)>($result, mut $call.out) } })
+    }
+    let unit = quote { () }
+    let invoke = std.meta.seq(mut b, steps, unit)
+    let describe = quote { ..$described; }
+    // Without parameters nothing can mismatch, and Blood refuses a `catch` that can't run.
+    let guarded = if sig.params.len() == 0 { invoke } else {
+        quote { try { $invoke } catch { bloodline.Mismatch { at, expected } => bloodline.Call.refuse(mut $call, at, expected) } }
+    }
+    let body = quote { if $call.describing { $describe } else { $guarded } }
+    let byte = std.meta.push_ty(mut b, .Scalar { kind: .U8 })
+    let slice_ty = std.meta.push_ty(mut b, .Slice { elem: byte })
+    let call_ty = std.meta.push_ty(mut b, .Named { def: std.meta.declared_use(s, "bloodline.Call")?, args: [] })
+    let unit_ty = std.meta.push_ty(mut b, .Unit)
+    std.meta.define(b, [
+        std.meta.ParamSig { name: "args", ty: slice_ty, convention: .Read, attrs: [], refined: .None },
+        std.meta.ParamSig { name: "call", ty: call_ty, convention: .Inout, attrs: [], refined: .None },
+    ], unit_ty, body)
+}
+
+@budget(max_steps: 4000000)
+pub fn derive_nif(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { plan_nif(s, false)? } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } }
+}
+
+@budget(max_steps: 4000000)
+pub fn derive_dirty_nif(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { plan_nif(s, true)? } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } }
+}

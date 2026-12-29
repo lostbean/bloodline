@@ -1,0 +1,185 @@
+/// The expected bytes come from `term_to_binary/1` on Erlang/OTP 28.
+namespace bloodline
+
+@derive(bloodline.Term, Eq, Show) struct Point { x: i64, y: i64 }
+@derive(bloodline.Term, Eq, Show) struct Origin {}
+type Percent = u64 where self <= 100
+@derive(bloodline.Term, Eq, Show) struct Battery { level: Percent }
+@derive(bloodline.Term, Eq, Show) enum Shape { Dot, Circle { center: Point, radius: f64 }, HttpBox(u64, str) }
+@derive(bloodline.Term, Eq, Show) enum Tree { Leaf, Node { left: Tree, value: i64, right: Tree } }
+
+fn unhex(text: str) -> Vec<u8> {
+    [(std.enc.hex_nibble(text.byte(2 * i)) ?? 0) * 16 + (std.enc.hex_nibble(text.byte(2 * i + 1)) ?? 0) for i in 0..text.len() / 2]
+}
+fn hex<T: Term>(x: T) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(VERSION)
+    T.put(x, mut out)
+    std.enc.hex_str(out.view_of())
+}
+fn read<T: Term>(text: str) -> T from {} fails { Mismatch } {
+    let bytes = unhex(text)
+    let r = Reader.open(bytes)?
+    let value = T.take(bytes, mut r)?
+    if r.at != bytes.len() { fail Mismatch { at: r.at, expected: "the end" } }
+    value
+}
+fn agrees<T: Term + Eq + std.Clone>(x: T, text: str) -> bool { hex(x) == text && (try read<T>(text)) == Result<T, Mismatch>.Ok(x.clone()) }
+
+test "scalars match Erlang's encoding" {
+    let two_hundred: u8 = 200
+    assert agrees(two_hundred, "8361c8")
+    let three_hundred: i64 = 300
+    assert agrees(three_hundred, "83620000012c")
+    let minus_one: i32 = 0 - 1
+    assert agrees(minus_one, "8362ffffffff")
+    assert agrees(std.i64.MIN, "836e08010000000000000080")
+    assert agrees(std.u64.MAX, "836e0800ffffffffffffffff")
+    assert agrees(1.5f64, "83463ff8000000000000")
+    assert agrees("hé", "836d0000000368c3a9")
+    assert agrees(true, "83770474727565")
+}
+
+test "containers match Erlang's encoding" {
+    let some: Option<i64> = .Some(5)
+    let none: Option<i64> = .None
+    assert agrees(some, "8368027704736f6d656105")
+    assert agrees(none, "8377046e6f6e65")
+    let ok: Result<str, i64> = .Ok("a")
+    assert agrees(ok, "83680277026f6b6d0000000161")
+    let mixed: Vec<i64> = [1, 300]
+    assert agrees(mixed, "836c000000026101620000012c6a")
+    let empty: Vec<i64> = []
+    assert agrees(empty, "836a")
+    let pair: (i64, str) = (1, "x")
+    assert agrees(pair, "83680261016d0000000178")
+    let map = read<Map<str, i64>>("8374000000016d00000001616101")?
+    assert map.len() == 1 && hex(map) == "8374000000016d00000001616101"
+}
+
+test "Erlang writes a list of small integers as a string" {
+    let small: Vec<i64> = [1, 2, 3]
+    assert read<Vec<i64>>("836b0003010203")? == small
+    assert (try read<Vec<str>>("836b0003010203")) is .Err(_)
+}
+
+test "wrong terms are refused" {
+    assert (try read<u8>("83620000012c")) == Result<u8, Mismatch>.Err(Mismatch { at: 1, expected: "Int in the range of u8" })
+    assert (try read<u64>("8362ffffffff")) is .Err(_)
+    assert (try read<u64>("836e0900000000000000000001")) is .Err(_)
+    assert (try read<Vec<i64>>("836c00000001620000012c6102")) is .Err(_)
+    assert (try read<Binary>("834d000000010320")) is .Err(_)
+    assert (try read<str>("836d0000000368c3")) is .Err(_)
+    assert (try read<str>("836d00000001ff")) is .Err(_)
+    assert (try read<Vec<i64>>("836cffffffff6101")) is .Err(_)
+    assert (try read<i64>("")) is .Err(_)
+}
+
+test "derived types round-trip as Gleam constructors" {
+    let p = Point { x: 1, y: 0 - 2 }
+    assert hex(p) == "8368037705706f696e74610162fffffffe"
+    assert read<Point>(hex(p))? == p
+    assert hex(Origin {}) == "8377066f726967696e"
+    assert read<Origin>(hex(Origin {}))? == Origin {}
+    for s in [Shape.Dot, .Circle { center: Point { x: 1, y: 2 }, radius: 0.5 }, .HttpBox(7, "hi")] {
+        assert read<Shape>(hex(s))? == s
+    }
+    assert (try read<Shape>(hex(p))) is .Err(_)
+    let t = Tree.Node { left: .Leaf, value: 1, right: .Node { left: .Leaf, value: 2, right: .Leaf } }
+    assert read<Tree>(hex(t))? == t
+}
+
+test "a refined field keeps its rule" {
+    let good = Battery { level: 80 }
+    assert read<Battery>(hex(good))? == good
+    let bad = hex(good).replace("6150", "6165")
+    assert (try read<Battery>(bad)) is .Err(_)
+}
+
+test "a term nested too deeply is refused" {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(VERSION)
+    for _ in 0..100000 { put_head("node", 3, mut out) }
+    let bytes = out.view_of()
+    let r = Reader.open(bytes)?
+    assert (try Tree.take(bytes, mut r)) is .Err(_)
+}
+
+test "constructors become atoms the way Gleam does it" {
+    assert atom_name("Point") == "point"
+    assert atom_name("HttpBox") == "http_box"
+    assert atom_name("HTTPBox") == "h_t_t_p_box"
+    assert atom_name("Ipv4") == "ipv4"
+}
+
+test "any integer survives" (seed: u64, mut random: std.Tape) {
+    let a = random.draw<i64>()
+    assert read<i64>(hex(a))? == a
+    let b = random.draw<u64>()
+    assert read<u64>(hex(b))? == b
+}
+
+test "random bytes never crash the reader" (seed: u64, mut random: std.Tape) {
+    let bytes: Vec<u8> = [VERSION]
+    bytes.push_bytes(random.bytes(64))
+    let r = Reader.open(bytes)?
+    let _ = try Tree.take(bytes, mut r)
+    let r2 = Reader.open(bytes)?
+    let _ = try Term.take<Map<str, Vec<Option<Shape>>>>(bytes, mut r2)
+}
+
+@derive(Term, Eq, Show) enum MathError { DivideByZero }
+/// Adds two numbers.
+@derive(bloodline.Nif) fn add(a: i64, b: i64) -> i64 { a + b }
+@derive(bloodline.Nif) fn divide(a: i64, by: i64) -> i64 fails { MathError } { if by == 0 { fail .DivideByZero }; a / by }
+@derive(bloodline.DirtyNif) fn total(data: [u8], shape: Shape) -> u64 { data.len() }
+@derive(bloodline.Nif) fn keep(move items: Vec<str>) -> Vec<str> { items }
+@derive(bloodline.Nif) fn seven() -> i64 { 7 }
+@derive(bloodline.Nif) fn never() -> i64 fails { MathError } { fail .DivideByZero }
+@derive(bloodline.Nif) fn case(end: i64, type: ()) { }
+
+fn nifs() -> Vec<fn([u8], mut Call) -> ()> { [Nif_for_add, Nif_for_divide, DirtyNif_for_total, Nif_for_keep, Nif_for_seven, Nif_for_never, Nif_for_case] }
+fn reply(index: u32, args: str) -> str { std.enc.hex_str(run(nifs(), index, unhex(args)).view_of()) }
+
+test "a derived entry decodes, calls and encodes" {
+    assert reply(0, "8368026102" .concat("6103")) == "00836105"
+    assert reply(1, "836802610a6102") == "0083680277026f6b6105"
+    assert reply(1, "836802610a6100") == "00836802770565726f72".replace("65726f72", "6572726f72").concat("770e6469766964655f62795f7a65726f")
+    assert reply(0, "83680261026d0000000178").starts_with("0183680377")
+}
+
+test "a function without arguments or a result" {
+    assert reply(4, "836800") == "00836107"
+    assert reply(5, "836800").starts_with("0083680277056572726f72")
+    assert reply(6, "836802610177036e696c") == "008377036e696c"
+}
+
+test "generated Gleam avoids keywords and documents functions" {
+    let s = sources("demo", nifs())?
+    assert s.gleam.contains("/// Adds two numbers.\n@external(erlang, \"demo_nif\", \"add\")\npub fn add(a: Int, b: Int) -> Int\n")
+    assert s.gleam.contains("@external(erlang, \"demo_nif\", \"case\")\npub fn case_(end: Int, type_: Nil) -> Nil")
+    assert s.gleam.contains("pub type MathError {\n  DivideByZero\n}")
+    assert !s.gleam.contains("import")
+    assert s.c.contains("{\"total\", 2, bloodline_nif_2, ERL_NIF_DIRTY_JOB_CPU_BOUND}")
+}
+
+@derive(bloodline.Term) enum Left { Same }
+@derive(bloodline.Term) enum Right { Same }
+@derive(bloodline.Nif) fn clash(a: Left, b: Right) {}
+
+test "names that Gleam can't tell apart are refused" {
+    assert (try sources("demo", [Nif_for_clash])) is .Err(.Clash { .. })
+    assert (try sources("demo", [Nif_for_add, Nif_for_add])) is .Err(.Clash { .. })
+    assert (try sources("My-App", nifs())) is .Err(.BadModule(_))
+    assert (try sources("demo", [])) is .Err(.NoFunctions)
+}
+
+test "a derived entry describes its function" {
+    let all = describe(nifs())
+    assert all.nifs[0].name == "add" && all.nifs[0].params[1].label == "b" && all.nifs[0].result == "Int"
+    assert all.nifs[1].result == "Result(Int, MathError)"
+    assert all.nifs[2].dirty && all.nifs[2].params[0].gleam == "BitArray"
+    assert all.nifs[3].result == "List(String)"
+    assert [t.name.clone() for t in all.types] == ["MathError", "Shape", "Point"]
+    assert all.types[1].variants[1].fields[0].gleam == "Point"
+}

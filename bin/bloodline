@@ -1,0 +1,50 @@
+#!/bin/sh
+# Builds a Blood package into a Gleam project as a NIF with typed bindings.
+set -eu
+
+die() { printf 'bloodline: %s\n' "$*" >&2; exit 1; }
+usage() {
+  cat <<'EOF'
+usage: bloodline build PACKAGE_DIR GLEAM_PROJECT_DIR
+
+Builds the Blood package in PACKAGE_DIR and writes to GLEAM_PROJECT_DIR:
+  src/<name>.gleam        typed functions and types
+  src/<name>_nif.erl      the Erlang module that loads the library
+  priv/<name>_nif.so      the library
+
+<name> is the package's name. Needs blood, erl and a C compiler ($CC, else cc).
+EOF
+}
+
+[ "${1:-}" = build ] && [ $# -eq 3 ] || { usage >&2; exit 2; }
+home=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
+package=$(CDPATH='' cd -- "$2" && pwd -P) || die "no package directory: $2"
+project=$(CDPATH='' cd -- "$3" && pwd -P) || die "no Gleam project: $3"
+[ -f "$project/gleam.toml" ] || die "no gleam.toml in $project"
+[ -f "$package/package.blood" ] || die "no package.blood in $package"
+for tool in blood erl; do command -v "$tool" >/dev/null || die "$tool is not on PATH"; done
+
+name=$(sed -n 's/.*[{ ]*name: "\([a-z][a-z0-9_]*\)".*/\1/p' "$package/package.blood" | head -n 1)
+[ -n "$name" ] || die "the package name must be lowercase letters, digits and _"
+
+out=$(mktemp -d "${TMPDIR:-/tmp}/bloodline.XXXXXX")
+trap 'rm -rf -- "$out"' EXIT
+
+cd "$package"
+blood run "$name.main" -- "$out"
+blood build "$name.main" --release --emit staticlib --rt-prefix "$name" -o "$out/lib$name.a" >&2
+
+include=$(erl -noshell -eval 'io:format("~s/usr/include", [code:root_dir()]), halt().')
+[ -f "$include/erl_nif.h" ] || die "no erl_nif.h in $include"
+case $(uname -s) in
+  Darwin) link='-bundle -undefined dynamic_lookup' ;;
+  *) link='-shared -lm' ;;
+esac
+# shellcheck disable=SC2086  # $link holds several flags.
+"${CC:-cc}" -O2 -fPIC -Wall -I"$include" -I"$home/c" -o "$out/${name}_nif.so" "$out/${name}_nif.c" "$out/lib$name.a" $link
+
+mkdir -p "$project/src" "$project/priv"
+mv "$out/$name.gleam" "$out/${name}_nif.erl" "$project/src/"
+# A running VM may have the old library mapped: replace the file, don't write into it.
+mv "$out/${name}_nif.so" "$project/priv/"
+printf 'built %s\n' "$project/priv/${name}_nif.so"

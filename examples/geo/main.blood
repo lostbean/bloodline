@@ -1,0 +1,16 @@
+/// Bloodline's entry points. Add each new function to `nifs`; the rest stays as it is.
+namespace geo
+
+fn nifs() -> Vec<fn([u8], mut bloodline.Call) -> ()> {
+    [Nif_for_distance, Nif_for_area, Nif_for_rightmost, Nif_for_word_counts, DirtyNif_for_hash, Nif_for_byte_at, Nif_for_upcase]
+}
+
+priv extern service Reply { fn send(to: u64, bytes: [u8]) = "bloodline_reply" }
+
+@export("geo_call")
+pub fn geo_call(index: u32, args: [u8], to: u64) {
+    let reply = bloodline.run(nifs(), index, args)
+    provide { Reply } { Reply.send(to, reply.view_of()) }
+}
+
+pub fn main() -> u8 { provide { std.sys.Host } { bloodline.main_with("geo", nifs()) } }

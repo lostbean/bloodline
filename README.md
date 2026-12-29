@@ -1,0 +1,77 @@
+# Bloodline
+
+Write Erlang NIFs in [Blood](https://github.com/anomalyco/blood) and call them from Gleam with typed bindings.
+
+> **Early experiment.** Blood is pre-alpha, and so is this. Don't use it in production.
+
+You write an ordinary function:
+
+```rust
+@derive(bloodline.Term)
+pub struct Point { x: f64, y: f64 }
+
+/// The straight-line distance between two points.
+@derive(bloodline.Nif)
+pub fn distance(a: Point, b: Point) -> f64 { ... }
+```
+
+Bloodline writes the C, the Erlang module and this Gleam:
+
+```gleam
+pub type Point {
+  Point(x: Float, y: Float)
+}
+
+/// The straight-line distance between two points.
+@external(erlang, "geo_nif", "distance")
+pub fn distance(a: Point, b: Point) -> Float
+```
+
+## Try the example
+
+You need Blood 0.0.26, Erlang/OTP, Gleam and a C compiler.
+
+```sh
+bin/bloodline build examples/geo examples/geo_gleam
+cd examples/geo_gleam && gleam test
+```
+
+## Your own package
+
+A package has three parts. [`examples/geo`](examples/geo) is a complete one to copy.
+
+- **`package.blood`** depends on `bloodline` and lists two symbols, `<name>_call` and `bloodline_reply`. The package must be in the same Blood workspace as `bloodline`.
+- **Your functions**, each with `@derive(bloodline.Nif)`. Use `@derive(bloodline.DirtyNif)` for one that can take a millisecond or more: it runs on a dirty CPU scheduler, so it doesn't hold up Erlang processes.
+- **`main.blood`** lists the functions as `Nif_for_<name>` or `DirtyNif_for_<name>`, and has a few fixed lines.
+
+## Types
+
+| Blood | Gleam |
+|---|---|
+| `i8` to `i64`, `u8` to `u64` | `Int`, checked against the range |
+| `f64` | `Float` |
+| `bool`, `str`, `()` | `Bool`, `String`, `Nil` |
+| `[u8]` parameter, `bloodline.Binary` | `BitArray` |
+| `Vec<T>`, `Map<K, V>` | `List(T)`, `Dict(K, V)` |
+| `Option<T>`, `Result<T, E>` | `Option(T)`, `Result(T, E)` |
+| Tuples of two or three | `#(A, B)`, `#(A, B, C)` |
+| A struct or enum with `@derive(bloodline.Term)` | A custom type |
+| A function that `fails { E }` | Returns `Result(T, E)` |
+
+## When something goes wrong
+
+| Cause | Erlang error |
+|---|---|
+| An argument has the wrong shape or range | `{bad_argument, Position, Expected}` |
+| Blood traps, such as an index out of bounds | `{blood_trap, Message}` |
+| The result has a NaN or infinite float | `unrepresentable_result` |
+
+The VM keeps running after each of these. A trap leaks the memory that the call held, so don't use traps for expected failures: use `fails`.
+
+## Limits
+
+- There are no resources (`ResourceArc` in Rustler), callbacks into Erlang, or access to processes.
+- Arguments and results are copied through Erlang's external term format.
+- Generic types, `mut` parameters, refined parameters and services (`needs`) are refused at compile time. A refined struct field works.
+- Results aren't checked for nesting depth. Arguments may nest 512 levels.
+- Only macOS on Apple Silicon with OTP 28 has been tested. The build has a Linux branch that nobody has run.

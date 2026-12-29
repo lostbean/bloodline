@@ -1,0 +1,80 @@
+/// The functions this example gives to Gleam.
+namespace geo
+
+@derive(bloodline.Term, Copy, Eq, Show)
+pub struct Point { x: f64, y: f64 }
+
+@derive(bloodline.Term, Eq, Show)
+pub enum Shape { Circle { center: Point, radius: f64 }, Polygon { points: Vec<Point> } }
+
+@derive(bloodline.Term, Copy, Eq, Show)
+pub enum AreaError { NegativeRadius, TooFewPoints { got: u64 } }
+
+/// The straight-line distance between two points.
+@derive(bloodline.Nif)
+pub fn distance(a: Point, b: Point) -> f64 { ((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y)).sqrt() }
+
+/// The area inside a shape.
+@derive(bloodline.Nif)
+pub fn area(shape: Shape) -> f64 fails { AreaError } {
+    match shape {
+        .Circle { radius, .. } => {
+            if radius < 0.0 { fail .NegativeRadius }
+            3.141592653589793 * radius * radius
+        }
+        .Polygon { points } => {
+            let n = points.len()
+            if n < 3 { fail .TooFewPoints { got: n } }
+            let twice: f64 = 0.0
+            for i in 0..n {
+                let j = (i + 1) % n
+                twice += points[i].x * points[j].y - points[j].x * points[i].y
+            }
+            if twice < 0.0 { 0.0 - twice / 2.0 } else { twice / 2.0 }
+        }
+    }
+}
+
+/// The first point with the largest `x`, or nothing for an empty list.
+@derive(bloodline.Nif)
+pub fn rightmost(points: Vec<Point>) -> Option<Point> {
+    let best: Option<Point> = .None
+    for p in points {
+        let better = if best is .Some(b) { p.x > b.x } else { true }
+        if better { best = .Some(p) }
+    }
+    best
+}
+
+/// How often each word appears.
+@derive(bloodline.Nif)
+pub fn word_counts(text: str) -> Map<str, i64> {
+    let counts = Map.new<str, i64>()
+    for word in text.split(" ") {
+        if word.len() == 0 { continue }
+        let n = counts.get_cloned(word) ?? 0
+        let _ = counts.insert(word.clone(), n + 1)
+    }
+    counts
+}
+
+/// A 64-bit FNV-1a hash.
+@derive(bloodline.DirtyNif)
+@overflow(wrap)
+pub fn hash(data: [u8]) -> u64 {
+    let h: u64 = 14695981039346656037
+    for b in data { h = (h ^ b.to_u64()) * 1099511628211 }
+    h
+}
+
+/// The byte at `index`. Crashes past the end, which Erlang sees as an exception.
+@derive(bloodline.Nif)
+pub fn byte_at(data: [u8], index: u64) -> u8 { data[index] }
+
+/// Upper-cases ASCII letters.
+@derive(bloodline.Nif)
+pub fn upcase(data: [u8]) -> bloodline.Binary {
+    let out = data.to_vec()
+    for i in 0..out.len() { if out[i] >= 'a' && out[i] <= 'z' { out[i] = out[i] - 32 } }
+    bloodline.Binary { bytes: out }
+}

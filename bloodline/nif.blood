@@ -1,0 +1,95 @@
+/// Functions that Erlang can call.
+namespace bloodline
+
+/// `@derive(bloodline.Nif)` on `f` writes `Nif_for_f`, which either describes `f` or calls it with
+/// encoded arguments. Use it for a function that always takes well under a millisecond.
+@deriver(bloodline.derive_nif, uses: [
+    bloodline.Term, bloodline.Call, bloodline.Call.describe, bloodline.Call.param, bloodline.Call.next_arg,
+    bloodline.Call.returns, bloodline.Call.returns_result, bloodline.Call.refuse, bloodline.take_binary,
+    bloodline.put_head, bloodline.Mismatch,
+])
+pub trait Nif { fn nif(probe: Option<Self>) }
+
+/// Like `Nif`, but runs on a dirty CPU scheduler, so a slow function doesn't hold up Erlang
+/// processes. `@derive(bloodline.DirtyNif)` on `f` writes `DirtyNif_for_f`.
+@deriver(bloodline.derive_dirty_nif, uses: [
+    bloodline.Term, bloodline.Call, bloodline.Call.describe, bloodline.Call.param, bloodline.Call.next_arg,
+    bloodline.Call.returns, bloodline.Call.returns_result, bloodline.Call.refuse, bloodline.take_binary,
+    bloodline.put_head, bloodline.Mismatch,
+])
+pub trait DirtyNif { fn dirty_nif(probe: Option<Self>) }
+
+/// What the generator knows about one function.
+pub struct Signature {
+    name: str
+    doc: str = ""
+    dirty: bool = false
+    params: Vec<FieldDecl> = []
+    result: str = ""
+}
+
+/// One call or description in progress. Generated code uses it; yours doesn't need to.
+pub struct Call {
+    describing: bool
+    reader: Reader
+    out: std.bytes.Bytes
+    types: Types
+    priv signature: Signature
+    priv arg: u64
+}
+
+priv const OK: u8 = 0
+priv const REFUSED: u8 = 1
+
+priv fn start(describing: bool, reader: Reader) -> Call {
+    let out = std.bytes.Bytes.new()
+    if !describing { out.push_byte(OK); out.push_byte(VERSION) }
+    Call { describing, reader, out, types: Types {}, signature: Signature { name: "" }, arg: 0 }
+}
+
+pub fn Call.describe(mut c: Call, name: str, doc: str, dirty: bool) { c.signature = Signature { name: name.clone(), doc: doc.clone(), dirty } }
+pub fn Call.param(mut c: Call, label: str, gleam: str) { c.signature.params.push(FieldDecl { label: label.clone(), gleam: gleam.clone() }) }
+pub fn Call.returns(mut c: Call, gleam: str) { c.signature.result = gleam.clone() }
+pub fn Call.returns_result(mut c: Call, ok: str, error: str) { c.signature.result = "Result($ok, $error)" }
+pub fn Call.next_arg(mut c: Call) { c.arg += 1 }
+
+/// Answers `{bad_argument, Position, Expected}`, which the shim raises.
+pub fn Call.refuse(mut c: Call, at: u64, expected: str) {
+    c.out.clear()
+    c.out.push_byte(REFUSED)
+    c.out.push_byte(VERSION)
+    put_tuple(3, mut c.out)
+    put_atom("bad_argument", mut c.out)
+    put_u64(c.arg, mut c.out)
+    put_binary(expected, mut c.out)
+}
+
+/// Runs function `index` on `args`, a tuple in the external term format. The reply is a status
+/// byte, 0 for a result and 1 for an exception, and then a term.
+pub fn run(nifs: Vec<fn([u8], mut Call) -> ()>, index: u32, args: [u8]) -> std.bytes.Bytes {
+    let call = start(false, Reader { at: 0, depth: 0, bare: false })
+    let opened = try {
+        call.reader = Reader.open(args)?
+        let _ = take_tuple(args, mut call.reader, "a tuple of arguments")?
+        true
+    } catch { Mismatch { at, expected } => { call.refuse(at, expected); false } }
+    if opened {
+        let f = nifs[index.to_u64()]
+        f(args, mut call)
+    }
+    call.out
+}
+
+/// Every function's signature, and the types they mention.
+pub struct Interface { nifs: Vec<Signature>, types: Vec<TypeDecl> }
+
+pub fn describe(nifs: Vec<fn([u8], mut Call) -> ()>) -> Interface {
+    let call = start(true, Reader { at: 0, depth: 0, bare: false })
+    let found: Vec<Signature> = []
+    let none: [u8; 0] = []
+    for f in nifs {
+        f(none, mut call)
+        found.push(call.signature.clone())
+    }
+    Interface { nifs: found, types: call.types.declared }
+}

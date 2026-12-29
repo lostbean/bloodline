@@ -1,0 +1,259 @@
+/// Blood types that cross to Erlang, in the representation Gleam gives them.
+namespace bloodline
+
+/// Converts a value to and from an Erlang term. Derive it for your own structs and enums.
+@deriver(bloodline.derive_term, uses: [
+    bloodline.Head, bloodline.Mismatch, bloodline.take_head, bloodline.Head.is, bloodline.Head.wrong, bloodline.put_head,
+    bloodline.Reader.enter, bloodline.Reader.leave, bloodline.Types.open, bloodline.Types.variant,
+    bloodline.Types.field,
+])
+pub trait Term {
+    fn put(x: Self, mut out: std.bytes.Bytes)
+    fn take(bytes: [u8], mut r: Reader) -> Self from {} fails { Mismatch }
+    /// The type as Gleam writes it. Adds any type it declares to `types`.
+    fn gleam(mut types: Types) -> str
+}
+
+/// The Gleam types that signatures mention.
+pub struct Types { declared: Vec<TypeDecl> = [] }
+pub struct TypeDecl { name: str, path: str, variants: Vec<VariantDecl> = [] }
+pub struct VariantDecl { name: str, fields: Vec<FieldDecl> = [] }
+/// `label` is empty for a positional field.
+pub struct FieldDecl { label: str, gleam: str }
+
+/// Declares a type unless `path` is declared already. Returns whether it's new.
+pub fn Types.open(mut t: Types, name: str, path: str) -> bool {
+    for d in t.declared { if d.path == path { return false } }
+    t.declared.push(TypeDecl { name: name.clone(), path: path.clone() })
+    true
+}
+
+/// Past the end, which traps on use, for a type nobody declared.
+priv fn position(t: Types, path: str) -> u64 {
+    for i in 0..t.declared.len() { if t.declared[i].path == path { return i } }
+    t.declared.len()
+}
+
+/// Adds a constructor to the type at `path`.
+pub fn Types.variant(mut t: Types, path: str, name: str) {
+    let i = position(t, path)
+    t.declared[i].variants.push(VariantDecl { name: name.clone() })
+}
+
+/// Adds a field to the last constructor of the type at `path`.
+pub fn Types.field(mut t: Types, path: str, label: str, gleam: str) {
+    let i = position(t, path)
+    let last = t.declared[i].variants.len() - 1
+    t.declared[i].variants[last].fields.push(FieldDecl { label: label.clone(), gleam: gleam.clone() })
+}
+
+/// Bytes that cross as a Gleam `BitArray`. A `Vec<u8>` crosses as `List(Int)`.
+@derive(Eq, Show)
+pub struct Binary { bytes: Vec<u8> }
+
+impl Term for Binary {
+    fn put(x: Binary, mut out: std.bytes.Bytes) { put_binary(x.bytes, mut out) }
+    fn take(bytes: [u8], mut r: Reader) -> Binary fails { Mismatch } {
+        Binary { bytes: take_binary(bytes, mut r, "BitArray")?.to_vec() }
+    }
+    fn gleam(mut types: Types) -> str { "BitArray" }
+}
+
+impl Term for str {
+    fn put(x: str, mut out: std.bytes.Bytes) { put_binary(x, mut out) }
+    fn take(bytes: [u8], mut r: Reader) -> str fails { Mismatch } {
+        let start = r.at
+        let raw = take_binary(bytes, mut r, "String")?
+        std.text.from_utf8_slice(raw) catch { _ => fail Mismatch { at: start, expected: "String" } }
+    }
+    fn gleam(mut types: Types) -> str { "String" }
+}
+
+impl Term for bool {
+    fn put(x: bool, mut out: std.bytes.Bytes) { put_atom(if x { "true" } else { "false" }, mut out) }
+    fn take(bytes: [u8], mut r: Reader) -> bool fails { Mismatch } {
+        let h = take_head(bytes, mut r, "Bool")?
+        if h.is("true", 0) { true } else if h.is("false", 0) { false } else { fail h.wrong("Bool") }
+    }
+    fn gleam(mut types: Types) -> str { "Bool" }
+}
+
+impl Term for () {
+    fn put(x: (), mut out: std.bytes.Bytes) { put_atom("nil", mut out) }
+    fn take(bytes: [u8], mut r: Reader) -> () fails { Mismatch } {
+        let h = take_head(bytes, mut r, "Nil")?
+        if !h.is("nil", 0) { fail h.wrong("Nil") }
+    }
+    fn gleam(mut types: Types) -> str { "Nil" }
+}
+
+impl Term for f64 {
+    fn put(x: f64, mut out: std.bytes.Bytes) { put_f64(x, mut out) }
+    fn take(bytes: [u8], mut r: Reader) -> f64 fails { Mismatch } { take_f64(bytes, mut r)? }
+    fn gleam(mut types: Types) -> str { "Float" }
+}
+
+impl Term for i8 {
+    fn put(x: i8, mut out: std.bytes.Bytes) { put_i64(x.to_i64(), mut out) }
+    fn take(bytes: [u8], mut r: Reader) -> i8 fails { Mismatch } { take_i64(bytes, mut r, -128, 127, "Int in the range of i8")?.to_i8() }
+    fn gleam(mut types: Types) -> str { "Int" }
+}
+
+impl Term for i16 {
+    fn put(x: i16, mut out: std.bytes.Bytes) { put_i64(x.to_i64(), mut out) }
+    fn take(bytes: [u8], mut r: Reader) -> i16 fails { Mismatch } { take_i64(bytes, mut r, -32768, 32767, "Int in the range of i16")?.to_i16() }
+    fn gleam(mut types: Types) -> str { "Int" }
+}
+
+impl Term for i32 {
+    fn put(x: i32, mut out: std.bytes.Bytes) { put_i64(x.to_i64(), mut out) }
+    fn take(bytes: [u8], mut r: Reader) -> i32 fails { Mismatch } { take_i64(bytes, mut r, -2147483648, 2147483647, "Int in the range of i32")?.to_i32() }
+    fn gleam(mut types: Types) -> str { "Int" }
+}
+
+impl Term for i64 {
+    fn put(x: i64, mut out: std.bytes.Bytes) { put_i64(x, mut out) }
+    fn take(bytes: [u8], mut r: Reader) -> i64 fails { Mismatch } { take_i64(bytes, mut r, std.i64.MIN, std.i64.MAX, "Int in the range of i64")? }
+    fn gleam(mut types: Types) -> str { "Int" }
+}
+
+impl Term for u8 {
+    fn put(x: u8, mut out: std.bytes.Bytes) { put_u64(x.to_u64(), mut out) }
+    fn take(bytes: [u8], mut r: Reader) -> u8 fails { Mismatch } { take_u64(bytes, mut r, 255, "Int in the range of u8")?.to_u8() }
+    fn gleam(mut types: Types) -> str { "Int" }
+}
+
+impl Term for u16 {
+    fn put(x: u16, mut out: std.bytes.Bytes) { put_u64(x.to_u64(), mut out) }
+    fn take(bytes: [u8], mut r: Reader) -> u16 fails { Mismatch } { take_u64(bytes, mut r, 65535, "Int in the range of u16")?.to_u16() }
+    fn gleam(mut types: Types) -> str { "Int" }
+}
+
+impl Term for u32 {
+    fn put(x: u32, mut out: std.bytes.Bytes) { put_u64(x.to_u64(), mut out) }
+    fn take(bytes: [u8], mut r: Reader) -> u32 fails { Mismatch } { take_u64(bytes, mut r, 4294967295, "Int in the range of u32")?.to_u32() }
+    fn gleam(mut types: Types) -> str { "Int" }
+}
+
+impl Term for u64 {
+    fn put(x: u64, mut out: std.bytes.Bytes) { put_u64(x, mut out) }
+    fn take(bytes: [u8], mut r: Reader) -> u64 fails { Mismatch } { take_u64(bytes, mut r, std.u64.MAX, "Int in the range of u64")? }
+    fn gleam(mut types: Types) -> str { "Int" }
+}
+
+impl<T: Term> Term for Vec<T> {
+    fn put(x: Vec<T>, mut out: std.bytes.Bytes) {
+        put_list(x.len(), mut out)
+        for item in x { T.put(item, mut out) }
+        put_nil(mut out)
+    }
+    fn take(bytes: [u8], mut r: Reader) -> Vec<T> fails { Mismatch } {
+        r.enter()?
+        let list = take_list(bytes, mut r)?
+        // Every item takes at least one byte, so a false length can't reserve more than the input.
+        let items = Vec.with_capacity<T>(std.num.min(list.len, bytes.len() - r.at))
+        for _ in 0..list.len { items.push(T.take(bytes, mut r)?) }
+        take_list_end(bytes, mut r, list)?
+        r.leave()
+        items
+    }
+    fn gleam(mut types: Types) -> str { "List(${T.gleam(mut types)})" }
+}
+
+impl<T: Term> Term for Option<T> {
+    fn put(x: Option<T>, mut out: std.bytes.Bytes) {
+        match x {
+            .Some(v) => { put_head("some", 1, mut out); T.put(v, mut out) }
+            .None => put_head("none", 0, mut out)
+        }
+    }
+    fn take(bytes: [u8], mut r: Reader) -> Option<T> fails { Mismatch } {
+        r.enter()?
+        let h = take_head(bytes, mut r, "Option")?
+        let value: Option<T> = if h.is("none", 0) { .None }
+            else if h.is("some", 1) { .Some(T.take(bytes, mut r)?) }
+            else { fail h.wrong("Option") }
+        r.leave()
+        value
+    }
+    fn gleam(mut types: Types) -> str { "option.Option(${T.gleam(mut types)})" }
+}
+
+impl<T: Term, E: Term> Term for Result<T, E> {
+    fn put(x: Result<T, E>, mut out: std.bytes.Bytes) {
+        match x {
+            .Ok(v) => { put_head("ok", 1, mut out); T.put(v, mut out) }
+            .Err(e) => { put_head("error", 1, mut out); E.put(e, mut out) }
+        }
+    }
+    fn take(bytes: [u8], mut r: Reader) -> Result<T, E> fails { Mismatch } {
+        r.enter()?
+        let h = take_head(bytes, mut r, "Result")?
+        let value: Result<T, E> = if h.is("ok", 1) { .Ok(T.take(bytes, mut r)?) }
+            else if h.is("error", 1) { .Err(E.take(bytes, mut r)?) }
+            else { fail h.wrong("Result") }
+        r.leave()
+        value
+    }
+    fn gleam(mut types: Types) -> str { "Result(${T.gleam(mut types)}, ${E.gleam(mut types)})" }
+}
+
+impl<A: Term, B: Term> Term for (A, B) {
+    fn put(x: (A, B), mut out: std.bytes.Bytes) {
+        put_tuple(2, mut out)
+        A.put(x.0, mut out)
+        B.put(x.1, mut out)
+    }
+    fn take(bytes: [u8], mut r: Reader) -> (A, B) fails { Mismatch } {
+        r.enter()?
+        let start = r.at
+        if take_tuple(bytes, mut r, "#(_, _)")? != 2 { fail Mismatch { at: start, expected: "#(_, _)" } }
+        let a = A.take(bytes, mut r)?
+        let b = B.take(bytes, mut r)?
+        r.leave()
+        (a, b)
+    }
+    fn gleam(mut types: Types) -> str { "#(${A.gleam(mut types)}, ${B.gleam(mut types)})" }
+}
+
+impl<A: Term, B: Term, C: Term> Term for (A, B, C) {
+    fn put(x: (A, B, C), mut out: std.bytes.Bytes) {
+        put_tuple(3, mut out)
+        A.put(x.0, mut out)
+        B.put(x.1, mut out)
+        C.put(x.2, mut out)
+    }
+    fn take(bytes: [u8], mut r: Reader) -> (A, B, C) fails { Mismatch } {
+        r.enter()?
+        let start = r.at
+        if take_tuple(bytes, mut r, "#(_, _, _)")? != 3 { fail Mismatch { at: start, expected: "#(_, _, _)" } }
+        let a = A.take(bytes, mut r)?
+        let b = B.take(bytes, mut r)?
+        let c = C.take(bytes, mut r)?
+        r.leave()
+        (a, b, c)
+    }
+    fn gleam(mut types: Types) -> str { "#(${A.gleam(mut types)}, ${B.gleam(mut types)}, ${C.gleam(mut types)})" }
+}
+
+impl<K: Term + Eq + Hash, V: Term> Term for Map<K, V> {
+    fn put(x: Map<K, V>, mut out: std.bytes.Bytes) {
+        put_map(x.len(), mut out)
+        for k in x.keys_view() {
+            Term.put<K>(k, mut out)
+            if x.get_view(k) is .Some(v) { V.put(v, mut out) }
+        }
+    }
+    fn take(bytes: [u8], mut r: Reader) -> Map<K, V> fails { Mismatch } {
+        r.enter()?
+        let map = Map.new<K, V>()
+        for _ in 0..take_map(bytes, mut r)? {
+            let k = Term.take<K>(bytes, mut r)?
+            let v = V.take(bytes, mut r)?
+            let _ = map.insert(move k, move v)
+        }
+        r.leave()
+        map
+    }
+    fn gleam(mut types: Types) -> str { "dict.Dict(${Term.gleam<K>(mut types)}, ${V.gleam(mut types)})" }
+}

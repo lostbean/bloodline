@@ -1,0 +1,6 @@
+build/
+erl_crash.dump
+# `bin/bloodline build` writes these.
+examples/geo_gleam/priv/
+examples/geo_gleam/src/geo.gleam
+examples/geo_gleam/src/geo_nif.erl

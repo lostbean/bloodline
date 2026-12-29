@@ -1,0 +1,7 @@
+Package {
+    name: "geo"
+    version: "0.1.0"
+    entry: "geo.main"
+    deps: [Dep { name: "bloodline", source: .Path { path: "../../bloodline" }, caps: [.Env, .Fs, .Stdio] }]
+    ffi: Ffi { symbols: ["geo_call", "bloodline_reply"] }
+}
