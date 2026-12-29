@@ -1,5 +1,5 @@
 {
-  description = "Write Erlang NIFs in Blood and call them from Gleam with typed bindings";
+  description = "Write Erlang NIFs in Blood and call them from Gleam, Elixir and Erlang";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
@@ -22,6 +22,7 @@
         (treefmt-nix.lib.evalModule pkgs {
           projectRootFile = "flake.nix";
           programs.gleam.enable = true;
+          programs.mix-format.enable = true;
           programs.nixfmt.enable = true;
           programs.prettier.enable = true;
         }).config.build;
@@ -39,6 +40,7 @@
             (pkgs.callPackage ./nix/blood.nix { })
             pkgs.beam28Packages.erlang
             pkgs.beam28Packages.rebar3
+            pkgs.beam28Packages.elixir
             pkgs.gleam
             pkgs.lefthook
           ];

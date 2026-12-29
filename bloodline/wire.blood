@@ -20,7 +20,9 @@ const ATOM_UTF8: u8 = 118
 const SMALL_ATOM_UTF8: u8 = 119
 
 /// Deepest nesting a decoded term may have, so a hostile term cannot exhaust the native stack.
-pub const MAX_DEPTH: u64 = 512
+/// A dirty scheduler has 320 KB by default, which leaves 2.5 KB for each level. A level of a type with
+/// seven fields, most of them containers, takes about 0.7 KB.
+pub const MAX_DEPTH: u64 = 128
 
 /// A term that is not the shape a Blood type needs. `at` is the byte offset in the encoded term.
 @derive(Eq, Show)
@@ -46,7 +48,7 @@ pub fn Reader.open(bytes: [u8]) -> Reader fails { Mismatch } {
 }
 
 pub fn Reader.enter(mut r: Reader) -> () fails { Mismatch } {
-    if r.depth >= MAX_DEPTH { fail Mismatch { at: r.at, expected: "at most 512 levels of nesting" } }
+    if r.depth >= MAX_DEPTH { fail Mismatch { at: r.at, expected: "at most 128 levels of nesting" } }
     r.depth += 1
 }
 

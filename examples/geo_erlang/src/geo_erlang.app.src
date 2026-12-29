@@ -1,0 +1,6 @@
+{application, geo_erlang, [
+    {description, "Calls the geo example from Erlang"},
+    {vsn, "0.1.0"},
+    {registered, []},
+    {applications, [kernel, stdlib]}
+]}.
