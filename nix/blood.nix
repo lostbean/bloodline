@@ -6,6 +6,7 @@
   fetchurl,
   autoPatchelfHook,
   makeWrapper,
+  llvmPackages,
 }:
 let
   version = "0.0.26";
@@ -39,10 +40,12 @@ stdenv.mkDerivation {
   dontBuild = true;
   dontStrip = true;
   # Blood finds its standard library beside its executable, so they stay together.
+  # It also loads libLLVM at run time. On Linux it would look in /usr/lib first, and a library built
+  # for the system's glibc can't load into this one.
   installPhase = ''
     mkdir -p $out/lib/blood $out/bin
     cp -R . $out/lib/blood
-    makeWrapper $out/lib/blood/blood $out/bin/blood --set BLOOD_TOOLCHAIN local
+    makeWrapper $out/lib/blood/blood $out/bin/blood --set BLOOD_TOOLCHAIN local ${lib.optionalString stdenv.hostPlatform.isLinux "--set BLOOD_LIBLLVM ${lib.getLib llvmPackages.libllvm}/lib/libLLVM.so"}
   '';
   meta = {
     homepage = "https://blood-lang.org";
