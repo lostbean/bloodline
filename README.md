@@ -75,3 +75,7 @@ The VM keeps running after each of these. A trap leaks the memory that the call 
 - Generic types, `mut` parameters, refined parameters and services (`needs`) are refused at compile time. A refined struct field works.
 - Results aren't checked for nesting depth. Arguments may nest 512 levels.
 - Only macOS on Apple Silicon with OTP 28 has been tested. The build has a Linux branch that nobody has run.
+
+## License
+
+[MIT](LICENSE)
