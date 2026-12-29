@@ -90,7 +90,7 @@ The VM keeps running after each of these. A trap leaks the memory that the call 
 - Generic types, `mut` parameters, refined parameters and services (`needs`) are refused at compile time. A refined struct field works.
 - Results aren't checked for nesting depth. Arguments may nest 128 levels.
 - Running out of stack kills the VM, as in any NIF, so don't recurse without a bound. A dirty scheduler has only 320 KB by default (`+sssdcpu`).
-- Tested with OTP 28 on macOS (Apple Silicon) and Linux (x86-64 and ARM64). There is no Windows build.
+- CI tests OTP 28 on Linux (x86-64 and ARM64). macOS (Apple Silicon) is tested by hand, with `scripts/gate.sh`. There is no Windows build.
 
 ## Speed
 
