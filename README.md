@@ -1,6 +1,6 @@
 # Bloodline
 
-Write Erlang NIFs in [Blood](https://github.com/anomalyco/blood) and call them from Gleam with typed bindings.
+Write Erlang NIFs in [Blood](https://github.com/anomalyco/blood) and call them from Gleam with typed bindings, or from Elixir and Erlang.
 
 > **Early experiment.** Blood is pre-alpha, and so is this. Don't use it in production.
 
@@ -35,6 +35,21 @@ You need Blood 0.0.26, Erlang/OTP, Gleam and a C compiler.
 bin/bloodline build examples/geo examples/geo_gleam
 cd examples/geo_gleam && gleam test
 ```
+
+## From Elixir and Erlang
+
+`bloodline build` also takes a Mix or rebar3 project. It writes the Erlang module and the library there, and Mix and rebar3 compile the module as they would any other:
+
+```elixir
+:geo_nif.distance({:point, 0.0, 0.0}, {:point, 3.0, 4.0})
+# 5.0
+:geo_nif.area({:polygon, []})
+# {:error, {:too_few_points, 0}}
+```
+
+There are no Elixir structs or typespecs. A struct or enum variant is a tuple that starts with its name in snake case, or only the atom when it has no fields. An `Option` is `{some, Value}` or `none`, a `Result` is `{ok, Value}` or `{error, Reason}`, and `()` is `nil`. Arguments are still checked at run time.
+
+[`examples/geo_elixir`](examples/geo_elixir) and [`examples/geo_erlang`](examples/geo_erlang) are complete projects.
 
 ## Your own package
 

@@ -1,14 +1,15 @@
 #!/bin/sh
-# Builds a Blood package into a Gleam project as a NIF with typed bindings.
+# Builds a Blood package into a Gleam, Mix or rebar3 project as a NIF.
 set -eu
 
 die() { printf 'bloodline: %s\n' "$*" >&2; exit 1; }
 usage() {
   cat <<'EOF'
-usage: bloodline build PACKAGE_DIR GLEAM_PROJECT_DIR
+usage: bloodline build PACKAGE_DIR PROJECT_DIR
 
-Builds the Blood package in PACKAGE_DIR and writes to GLEAM_PROJECT_DIR:
-  src/<name>.gleam        typed functions and types
+Builds the Blood package in PACKAGE_DIR and writes to PROJECT_DIR, which
+holds a gleam.toml, mix.exs or rebar.config:
+  src/<name>.gleam        typed functions and types, in a Gleam project only
   src/<name>_nif.erl      the Erlang module that loads the library
   priv/<name>_nif.so      the library
 
@@ -19,8 +20,9 @@ EOF
 [ "${1:-}" = build ] && [ $# -eq 3 ] || { usage >&2; exit 2; }
 home=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 package=$(CDPATH='' cd -- "$2" && pwd -P) || die "no package directory: $2"
-project=$(CDPATH='' cd -- "$3" && pwd -P) || die "no Gleam project: $3"
-[ -f "$project/gleam.toml" ] || die "no gleam.toml in $project"
+project=$(CDPATH='' cd -- "$3" && pwd -P) || die "no project directory: $3"
+[ -f "$project/gleam.toml" ] || [ -f "$project/mix.exs" ] || [ -f "$project/rebar.config" ] ||
+  die "no gleam.toml, mix.exs or rebar.config in $project"
 [ -f "$package/package.blood" ] || die "no package.blood in $package"
 for tool in blood erl; do command -v "$tool" >/dev/null || die "$tool is not on PATH"; done
 
@@ -44,7 +46,8 @@ esac
 "${CC:-cc}" -O2 -fPIC -Wall -I"$include" -I"$home/c" -o "$out/${name}_nif.so" "$out/${name}_nif.c" "$out/lib$name.a" $link
 
 mkdir -p "$project/src" "$project/priv"
-mv "$out/$name.gleam" "$out/${name}_nif.erl" "$project/src/"
+if [ -f "$project/gleam.toml" ]; then mv "$out/$name.gleam" "$project/src/"; fi
+mv "$out/${name}_nif.erl" "$project/src/"
 # A running VM may have the old library mapped: replace the file, don't write into it.
 mv "$out/${name}_nif.so" "$project/priv/"
 printf 'built %s\n' "$project/priv/${name}_nif.so"
