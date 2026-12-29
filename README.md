@@ -46,25 +46,25 @@ A package has three parts. [`examples/geo`](examples/geo) is a complete one to c
 
 ## Types
 
-| Blood | Gleam |
-|---|---|
-| `i8` to `i64`, `u8` to `u64` | `Int`, checked against the range |
-| `f64` | `Float` |
-| `bool`, `str`, `()` | `Bool`, `String`, `Nil` |
-| `[u8]` parameter, `bloodline.Binary` | `BitArray` |
-| `Vec<T>`, `Map<K, V>` | `List(T)`, `Dict(K, V)` |
-| `Option<T>`, `Result<T, E>` | `Option(T)`, `Result(T, E)` |
-| Tuples of two or three | `#(A, B)`, `#(A, B, C)` |
-| A struct or enum with `@derive(bloodline.Term)` | A custom type |
-| A function that `fails { E }` | Returns `Result(T, E)` |
+| Blood                                           | Gleam                            |
+| ----------------------------------------------- | -------------------------------- |
+| `i8` to `i64`, `u8` to `u64`                    | `Int`, checked against the range |
+| `f64`                                           | `Float`                          |
+| `bool`, `str`, `()`                             | `Bool`, `String`, `Nil`          |
+| `[u8]` parameter, `bloodline.Binary`            | `BitArray`                       |
+| `Vec<T>`, `Map<K, V>`                           | `List(T)`, `Dict(K, V)`          |
+| `Option<T>`, `Result<T, E>`                     | `Option(T)`, `Result(T, E)`      |
+| Tuples of two or three                          | `#(A, B)`, `#(A, B, C)`          |
+| A struct or enum with `@derive(bloodline.Term)` | A custom type                    |
+| A function that `fails { E }`                   | Returns `Result(T, E)`           |
 
 ## When something goes wrong
 
-| Cause | Erlang error |
-|---|---|
-| An argument has the wrong shape or range | `{bad_argument, Position, Expected}` |
-| Blood traps, such as an index out of bounds | `{blood_trap, Message}` |
-| The result has a NaN or infinite float | `unrepresentable_result` |
+| Cause                                       | Erlang error                         |
+| ------------------------------------------- | ------------------------------------ |
+| An argument has the wrong shape or range    | `{bad_argument, Position, Expected}` |
+| Blood traps, such as an index out of bounds | `{blood_trap, Message}`              |
+| The result has a NaN or infinite float      | `unrepresentable_result`             |
 
 The VM keeps running after each of these. A trap leaks the memory that the call held, so don't use traps for expected failures: use `fails`.
 
@@ -74,7 +74,11 @@ The VM keeps running after each of these. A trap leaks the memory that the call 
 - Arguments and results are copied through Erlang's external term format.
 - Generic types, `mut` parameters, refined parameters and services (`needs`) are refused at compile time. A refined struct field works.
 - Results aren't checked for nesting depth. Arguments may nest 512 levels.
-- Only macOS on Apple Silicon with OTP 28 has been tested. The build has a Linux branch that nobody has run.
+- Tested with OTP 28 on macOS (Apple Silicon) and Linux (x86-64 and ARM64). There is no Windows build.
+
+## Work on Bloodline
+
+`nix develop` provides every tool, including Blood. `scripts/gate.sh` runs all the tests, and `nix fmt` formats everything except Blood, which has no formatter yet. Run `lefthook install` once to format on commit.
 
 ## License
 
