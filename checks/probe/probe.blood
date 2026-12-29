@@ -1,0 +1,125 @@
+/// Functions that push Bloodline to its limits, for the tests and benchmarks.
+namespace probe
+
+type Percent = u64 where self <= 100
+
+@derive(bloodline.Term)
+pub struct Ints { a: i8, b: i16, c: i32, d: i64, e: u8, f: u16, g: u32, h: u64 }
+
+@derive(bloodline.Term)
+pub enum Tree { Leaf, Node { left: Tree, value: i64, right: Tree } }
+
+@derive(bloodline.Term)
+pub enum Event { Ping, Note(str, bool), Moved { by: (f64, f64), tags: Vec<str> } }
+
+/// A recursive type whose every level needs a lot of stack.
+@derive(bloodline.Term)
+pub enum Wide {
+    End
+    Link { a: str, b: Vec<str>, c: Map<str, i64>, d: Option<str>, e: (str, str, str), f: Result<str, str>, next: Wide }
+}
+
+/// Every kind of type at once, nested.
+@derive(bloodline.Term)
+pub struct Everything {
+    ints: Ints
+    blob: bloodline.Binary
+    events: Vec<Event>
+    index: Map<str, Vec<Option<i64>>>
+    outcome: Result<(i64, str, bool), Event>
+    level: Percent
+    unit: ()
+}
+
+@derive(bloodline.Term)
+pub enum Problem { Empty, TooLong { limit: u64, got: Vec<str> } }
+
+/// The cost of a call and nothing else.
+@derive(bloodline.Nif)
+pub fn nothing() {}
+
+@derive(bloodline.Nif)
+pub fn echo(move x: Everything) -> Everything { x }
+
+@derive(bloodline.Nif)
+pub fn echo_ints(move x: Vec<i64>) -> Vec<i64> { x }
+
+@derive(bloodline.Nif)
+pub fn echo_floats(move x: Vec<f64>) -> Vec<f64> { x }
+
+@derive(bloodline.Nif)
+pub fn echo_bytes(move x: bloodline.Binary) -> bloodline.Binary { x }
+
+@derive(bloodline.Nif)
+pub fn echo_tree(move x: Tree) -> Tree { x }
+
+/// Dirty schedulers have a smaller stack than the normal ones.
+@derive(bloodline.DirtyNif)
+pub fn echo_tree_dirty(move x: Tree) -> Tree { x }
+
+@derive(bloodline.Nif)
+pub fn echo_wide(move x: Wide) -> Wide { x }
+
+@derive(bloodline.DirtyNif)
+pub fn echo_wide_dirty(move x: Wide) -> Wide { x }
+
+/// Fails with data in the error.
+@derive(bloodline.Nif)
+pub fn check(move items: Vec<str>) -> u64 fails { Problem } {
+    if items.len() == 0 { fail .Empty }
+    if items.len() > 2 { fail .TooLong { limit: 2, got: items } }
+    items.len()
+}
+
+/// Traps on overflow.
+@derive(bloodline.Nif)
+pub fn add(a: i64, b: i64) -> i64 { a + b }
+
+/// Traps on zero.
+@derive(bloodline.Nif)
+pub fn divide(a: i64, by: i64) -> i64 { a / by }
+
+/// A list whose last item Erlang can't hold.
+@derive(bloodline.Nif)
+pub fn not_finite(sign: f64) -> Vec<f64> {
+    let zero = sign - sign
+    [1.0, sign / zero]
+}
+
+/// Keeps a dirty scheduler busy for about `rounds` nanoseconds.
+@derive(bloodline.DirtyNif)
+@overflow(wrap)
+pub fn spin(rounds: u64) -> u64 {
+    let h: u64 = 1
+    for i in 0..rounds { h = (h ^ i) * 1099511628211 }
+    h
+}
+
+fn depth_of(n: u64) -> u64 { if n == 0 { 0 } else { depth_of(n - 1) + (n & 1) } }
+
+/// Recurses `n` times.
+@derive(bloodline.Nif)
+pub fn recurse(n: u64) -> u64 { depth_of(n) }
+
+/// Traps past the end, with the index in the message.
+@derive(bloodline.Nif)
+pub fn pick(data: [u8], index: u64) -> u8 { data[index] }
+
+/// Asks for room for `n` integers.
+@derive(bloodline.Nif)
+pub fn reserve(n: u64) -> u64 { Vec.with_capacity<u64>(n).len() }
+
+@derive(bloodline.Nif)
+pub fn sum(items: Vec<i64>) -> i64 {
+    let total: i64 = 0
+    for i in items { total += i }
+    total
+}
+
+/// Upper-cases ASCII letters.
+@derive(bloodline.Nif)
+pub fn upcase(data: [u8]) -> bloodline.Binary {
+    let out = data.to_vec()
+    for i in 0..out.len() { if out[i] >= 'a' && out[i] <= 'z' { out[i] = out[i] - 32 } }
+    bloodline.Binary { bytes: out }
+}

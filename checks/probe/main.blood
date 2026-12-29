@@ -1,0 +1,19 @@
+namespace probe
+
+fn nifs() -> Vec<fn([u8], mut bloodline.Call) -> ()> {
+    [
+        Nif_for_nothing, Nif_for_echo, Nif_for_echo_ints, Nif_for_echo_floats, Nif_for_echo_bytes, Nif_for_echo_tree,
+        DirtyNif_for_echo_tree_dirty, Nif_for_echo_wide, DirtyNif_for_echo_wide_dirty, Nif_for_check, Nif_for_add, Nif_for_divide, Nif_for_not_finite, DirtyNif_for_spin,
+        Nif_for_recurse, Nif_for_pick, Nif_for_reserve, Nif_for_sum, Nif_for_upcase,
+    ]
+}
+
+priv extern service Reply { fn send(to: u64, bytes: [u8]) = "bloodline_reply" }
+
+@export("probe_call")
+pub fn probe_call(index: u32, args: [u8], to: u64) {
+    let reply = bloodline.run(nifs(), index, args)
+    provide { Reply } { Reply.send(to, reply.view_of()) }
+}
+
+pub fn main() -> u8 { provide { std.sys.Host } { bloodline.main_with("probe", nifs()) } }

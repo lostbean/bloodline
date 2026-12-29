@@ -1,0 +1,7 @@
+Package {
+    name: "probe"
+    version: "0.1.0"
+    entry: "probe.main"
+    deps: [Dep { name: "bloodline", source: .Path { path: "../../bloodline" }, caps: [.Env, .Fs, .Stdio] }]
+    ffi: Ffi { symbols: ["probe_call", "bloodline_reply"] }
+}

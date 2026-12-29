@@ -1,0 +1,6 @@
+{application, probe_erlang, [
+    {description, "Tests Bloodline in a running VM"},
+    {vsn, "0.1.0"},
+    {registered, []},
+    {applications, [kernel, stdlib]}
+]}.

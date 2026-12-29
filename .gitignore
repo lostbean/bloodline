@@ -5,3 +5,5 @@ erl_crash.dump
 examples/*/priv/
 examples/*/src/geo.gleam
 examples/*/src/geo_nif.erl
+checks/probe_erlang/priv/
+checks/probe_erlang/src/probe_nif.erl

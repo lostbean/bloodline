@@ -1,1 +1,1 @@
-Workspace { members: ["bloodline", "examples/geo"], toolchain: "0.0.26" }
+Workspace { members: ["bloodline", "examples/geo", "checks/probe"], toolchain: "0.0.26" }

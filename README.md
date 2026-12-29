@@ -92,9 +92,22 @@ The VM keeps running after each of these. A trap leaks the memory that the call 
 - Running out of stack kills the VM, as in any NIF, so don't recurse without a bound. A dirty scheduler has only 320 KB by default (`+sssdcpu`).
 - Tested with OTP 28 on macOS (Apple Silicon) and Linux (x86-64 and ARM64). There is no Windows build.
 
+## Speed
+
+Every call costs about 0.2 µs more than a hand-written C NIF, for encoding the arguments and decoding the result. Lists and structs are copied item by item, so give Blood work that outweighs the copy, and pass bulk data as a binary.
+
+| Same work                   | Blood   | C NIF   | Erlang |
+| --------------------------- | ------- | ------- | ------ |
+| Add two integers            | 221 ns  | 14 ns   |        |
+| Sum a list of 1000 integers | 14.7 µs | 2.7 µs  | 1.4 µs |
+| Upper-case 64 bytes         | 287 ns  | 50 ns   | 384 ns |
+| Upper-case 1 MB             | 0.56 ms | 0.58 ms | 5.2 ms |
+
+An empty call on a dirty scheduler takes 1.5 µs. A list of 100,000 integers takes 1.5 ms to copy and sum, which is long enough to need one. These are medians on an Apple M2 Max with OTP 28. `bench/run.sh` measures them and more on your machine in about 30 seconds.
+
 ## Work on Bloodline
 
-`nix develop` provides every tool, including Blood. `scripts/gate.sh` runs all the tests, and `nix fmt` formats everything except Blood, which has no formatter yet. Run `lefthook install` once to format on commit.
+`nix develop` provides every tool, including Blood. `scripts/gate.sh` runs all the tests, including the failure modes in `checks/`, and `nix fmt` formats everything except Blood, which has no formatter yet. Run `lefthook install` once to format on commit.
 
 ## License
 
