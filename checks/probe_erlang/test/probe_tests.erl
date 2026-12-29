@@ -116,25 +116,34 @@ each_caller_gets_its_own_answer_test_() ->
         [receive {'DOWN', Ref, process, Pid, Why} -> ?assertEqual(normal, Why) end || {Pid, Ref} <- Workers]
     end}.
 
-busy_dirty_schedulers_leave_the_others_free_test_() ->
+ordinary_calls_work_while_every_dirty_scheduler_is_busy_test_() ->
     {timeout, 60, fun() ->
-        N = erlang:system_info(dirty_cpu_schedulers_online),
-        Spinners = [spawn_monitor(fun() -> probe_nif:spin(500000000) end) || _ <- lists:seq(1, N)],
-        timer:sleep(20),
+        Spinners = [spawn_monitor(fun spin_until_told/0) || _ <- lists:seq(1, erlang:system_info(dirty_cpu_schedulers_online))],
         [?assertEqual(I + 1, probe_nif:add(I, 1)) || I <- lists:seq(1, 1000)],
-        %% At least one is still going, so the calls above did run beside them.
-        ?assert(lists:any(fun({Pid, _}) -> is_process_alive(Pid) end, Spinners)),
+        [Pid ! stop || {Pid, _} <- Spinners],
         [receive {'DOWN', Ref, process, _, Why} -> ?assertEqual(normal, Why) end || {_, Ref} <- Spinners]
+    end}.
+
+%% Compares the call with the busy time of the dirty schedulers over the same period, so a slow
+%% machine changes both.
+a_dirty_function_runs_on_a_dirty_scheduler_test_() ->
+    {timeout, 60, fun() ->
+        erlang:system_flag(scheduler_wall_time, true),
+        Before = dirty_busy(),
+        {Took, _} = timer:tc(fun() -> probe_nif:spin(300000000) end, native),
+        Busy = dirty_busy() - Before,
+        erlang:system_flag(scheduler_wall_time, false),
+        ?assert(Busy > Took / 2)
     end}.
 
 a_caller_killed_mid_call_test_() ->
     {timeout, 60, fun() ->
-        Callers = [spawn_monitor(fun() -> probe_nif:spin(300000000) end) || _ <- lists:seq(1, 4)],
+        Callers = [spawn_monitor(fun spin_until_told/0) || _ <- lists:seq(1, 4)],
         timer:sleep(20),
         [exit(Pid, kill) || {Pid, _} <- Callers],
         [receive {'DOWN', Ref, process, _, Why} -> ?assertEqual(killed, Why) end || {_, Ref} <- Callers],
         %% The native calls end after their callers did.
-        ?assert(is_integer(probe_nif:spin(600000000))),
+        ?assert(is_integer(probe_nif:spin(300000000))),
         ?assertEqual(3, probe_nif:add(1, 2))
     end}.
 
@@ -198,6 +207,15 @@ calls_give_their_memory_back_test_() ->
     end}.
 
 %% --- helpers
+
+spin_until_told() ->
+    probe_nif:spin(50000000),
+    receive stop -> ok after 0 -> spin_until_told() end.
+
+dirty_busy() ->
+    Normal = erlang:system_info(schedulers),
+    Dirty = erlang:system_info(dirty_cpu_schedulers),
+    lists:sum([Active || {Id, Active, _} <- erlang:statistics(scheduler_wall_time), Id > Normal, Id =< Normal + Dirty]).
 
 seed() ->
     Seed = erlang:unique_integer([positive]) bxor erlang:system_time(),
