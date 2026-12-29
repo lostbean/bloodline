@@ -57,6 +57,11 @@ refuses 'a folder that is no package' 'no package.blood' "$work/empty"
 refuses 'a missing project' 'no project directory' "$work/demo" "$work/nowhere"
 refuses 'a folder that is no project' 'no gleam.toml, mix.exs or rebar.config' "$work/demo" "$work/empty"
 
+touch "$work/app/gleam.toml"
+echo 'pub fn mine() { 1 }' >"$work/app/src/demo.gleam"
+refuses "a module of the project's own with the package's name" "isn't Bloodline's"
+rm "$work/app/gleam.toml" "$work/app/src/demo.gleam"
+
 demo '@derive(bloodline.Nif) pub fn broken(a: i64) -> str { a }' Nif_for_broken
 refuses 'a type error' 'demo.blood'
 demo '@derive(bloodline.Nif) pub fn grow(mut a: Vec<i64>) { a.push(1) }' Nif_for_grow
